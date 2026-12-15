@@ -383,6 +383,7 @@ class TopoHandler:
     TRACE_ID_LOOKBACK_SECONDS = 10 * 60
     TRACE_ID_SCAN_SLICES = 5
     TRACE_ID_SCAN_PAGE_SIZE = 1000
+    TRACE_ID_SCAN_MAX_PAGES_PER_SLICE = 10
     FALLBACK_MAX_LOOKBACK_SECONDS = 60 * 60
     # 最大发现的TraceId数量
     TRACE_ID_MAX_SIZE = 50000
@@ -498,7 +499,10 @@ class TopoHandler:
         batch: list[str] = []
         sample_sent: bool = False
 
-        while not queryset.done and len(seen) + len(batch) < slice_limit:
+        # 首页、重复页和 done=False 的重试空页都计入本片请求上限。
+        for page in range(1, self.TRACE_ID_SCAN_MAX_PAGES_PER_SLICE + 1):
+            if queryset.done or len(seen) + len(batch) >= slice_limit:
+                return
             query_started: float = time.monotonic()
             if query_started >= slice_deadline:
                 page_stats.budget_exhausted = True
@@ -525,10 +529,11 @@ class TopoHandler:
                 if len(seen) + len(batch) >= slice_limit:
                     break
 
-            # 重复 Span 较多时首批不足 batch_size 也先发一批样本，后续页再攒满批次；达配额或读完时清空尾批。
-            while len(batch) >= batch_size or (
-                batch and (not sample_sent or bool(queryset.done) or len(seen) + len(batch) >= slice_limit)
-            ):
+            # 首批不足 batch_size 也先发出样本；本片结束时清空尾批。
+            slice_done = (
+                queryset.done or len(seen) + len(batch) >= slice_limit or page == self.TRACE_ID_SCAN_MAX_PAGES_PER_SLICE
+            )
+            while len(batch) >= batch_size or (batch and (not sample_sent or slice_done)):
                 if time.monotonic() >= slice_deadline:
                     page_stats.budget_exhausted = True
                     return
@@ -545,7 +550,7 @@ class TopoHandler:
         end_time: int | None = None,
         round_deadline: float | None = None,
     ) -> Generator[list[str], None, None]:
-        """分时间片通过 QueryBuilder.is_scroll() 滚动扫描 Span，跨片去重并按每片 1 万、整轮 5 万限流。"""
+        """分时间片滚动扫描 Span，跨片去重，每片最多请求 10 页、采集 1 万个 TraceID，整轮最多 5 万个。"""
         page_stats: TracePageStats = stats if stats is not None else TracePageStats()
         deadline: float = round_deadline if round_deadline is not None else time.monotonic() + self.ROUND_BUDGET_SECONDS
         resolved_end_time: int = end_time if end_time is not None else int(time.time())
