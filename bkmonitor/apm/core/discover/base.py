@@ -550,7 +550,7 @@ class TopoHandler:
         end_time: int | None = None,
         round_deadline: float | None = None,
     ) -> Generator[list[str], None, None]:
-        """分时间片滚动扫描 Span，跨片去重，每片最多请求 10 页、采集 1 万个 TraceID，整轮最多 5 万个。"""
+        """分时间片通过 QueryBuilder.is_scroll() 滚动扫描 Span，跨片去重并按每片 1 万、整轮 5 万限流。"""
         page_stats: TracePageStats = stats if stats is not None else TracePageStats()
         deadline: float = round_deadline if round_deadline is not None else time.monotonic() + self.ROUND_BUDGET_SECONDS
         resolved_end_time: int = end_time if end_time is not None else int(time.time())
